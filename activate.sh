@@ -79,6 +79,27 @@ else
     echo "    [WARN] psql not in PATH — PostgreSQL tools may be unavailable"
 fi
 
+# --- Auto-start PostgreSQL if not already running ---
+PGCTL="$HOME/bin/pg_ctl"
+PGDATA="$HOME/odoo-dev-postgres/data"
+PGLOG="$HOME/odoo-dev-postgres/postgres.log"
+if [[ -x "$PGCTL" && -d "$PGDATA" ]]; then
+    if ! "$PGCTL" -D "$PGDATA" status &>/dev/null; then
+        echo "    [OK] Starting PostgreSQL..."
+        "$PGCTL" -D "$PGDATA" -l "$PGLOG" start -o "-k $HOME/odoo-dev-postgres/run -p 5433" &>/dev/null
+        sleep 1
+        if "$PGCTL" -D "$PGDATA" status &>/dev/null; then
+            echo "    [OK] PostgreSQL started (port $PGPORT)"
+        else
+            echo "    [WARN] PostgreSQL failed to start — check $PGLOG"
+        fi
+    else
+        echo "    [OK] PostgreSQL already running (port $PGPORT)"
+    fi
+else
+    echo "    [WARN] pg_ctl or PGDATA not found — PostgreSQL not started automatically"
+fi
+
 echo ""
 echo "Environment ready. Key variables:"
 echo "  ODOO_SRC         = $ODOO_SRC"
