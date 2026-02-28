@@ -1,0 +1,231 @@
+name: Odoo 19 Module CI
+
+# =============================================================================
+# GitHub Actions CI for Odoo 19 Multi-Module Repository
+# =============================================================================
+# Triggers on push and pull requests to main/develop branches.
+# Runs: lint (ruff) + module tests for all modules in modules/
+#
+# IMPORTANT: This workflow uses a self-hosted runner (or a custom Docker image)
+# because Odoo 19 requires a full Python/PostgreSQL environment.
+# For GitHub-hosted runners, we install dependencies from source.
+# =============================================================================
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - 'feature/**'
+      - 'fix/**'
+  pull_request:
+    branches:
+      - main
+      - develop
+
+env:
+  ODOO_VERSION: "19.0"
+  PYTHON_VERSION: "3.12"
+  ODOO_SRC: "${{ github.workspace }}/odoo19-src"
+  ODOO_ADDONS: "${{ github.workspace }}"
+  DB_NAME: "odoo_test"
+  DB_USER: "odoo"
+  DB_PASSWORD: "odoo"
+
+jobs:
+  # ===========================================================================
+  # Job 1: Lint
+  # ===========================================================================
+  lint:
+    name: "Lint (ruff)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+
+      - name: Install ruff
+        run: pip install ruff
+
+      - name: Lint all modules
+        run: |
+          if [ -d "modules" ] && find modules -name "*.py" | grep -q .; then
+            ruff check modules/
+          else
+            echo "No Python files found in modules/ — skipping lint"
+          fi
+
+      - name: Check formatting
+        run: |
+          if [ -d "modules" ] && find modules -name "*.py" | grep -q .; then
+            ruff format --check modules/
+          else
+            echo "No Python files found in modules/ — skipping format check"
+          fi
+
+  # ===========================================================================
+  # Job 2: Test
+  # ===========================================================================
+  test:
+    name: "Test (${{ matrix.module }})"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # Dynamically determined below — we use a pre-test job to list modules.
+        # For now, list all modules explicitly. Update this list as you add modules.
+        module:
+          - example_module
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ${{ env.DB_USER }}
+          POSTGRES_PASSWORD: ${{ env.DB_PASSWORD }}
+          POSTGRES_DB: ${{ env.DB_NAME }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U odoo"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+
+      - name: Cache Odoo source
+        uses: actions/cache@v4
+        id: odoo-src-cache
+        with:
+          path: odoo19-src
+          key: odoo-19.0-src-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: |
+            odoo-19.0-src-
+
+      - name: Clone Odoo 19 source
+        if: steps.odoo-src-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth=1 --branch 19.0 \
+            https://github.com/odoo/odoo.git odoo19-src
+          echo "Odoo 19 cloned (shallow)"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libxml2-dev libxslt1-dev libldap2-dev libsasl2-dev \
+            libssl-dev libjpeg-dev zlib1g-dev libpq-dev \
+            wkhtmltopdf
+        continue-on-error: true  # wkhtmltopdf may fail; tests don't need PDF
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ env.PYTHON_VERSION }}-${{ hashFiles('odoo19-src/requirements.txt') }}
+          restore-keys: |
+            pip-${{ env.PYTHON_VERSION }}-
+
+      - name: Install Python dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r odoo19-src/requirements.txt
+          # Make Odoo importable
+          echo "${{ github.workspace }}/odoo19-src" > \
+            "$(python -c 'import site; print(site.getsitepackages()[0])')/odoo19.pth"
+
+      - name: Wait for PostgreSQL
+        run: |
+          for i in $(seq 1 10); do
+            pg_isready -h localhost -p 5432 -U ${{ env.DB_USER }} && break
+            echo "Waiting for PostgreSQL... ($i/10)"
+            sleep 3
+          done
+
+      - name: Create test database
+        run: |
+          PGPASSWORD=${{ env.DB_PASSWORD }} createdb \
+            -h localhost -p 5432 -U ${{ env.DB_USER }} ${{ env.DB_NAME }} || true
+        env:
+          PGPASSWORD: ${{ env.DB_PASSWORD }}
+
+      - name: Write odoo-test.conf for CI
+        run: |
+          cat > odoo-test.conf << EOF
+          [options]
+          db_host = localhost
+          db_port = 5432
+          db_user = ${{ env.DB_USER }}
+          db_password = ${{ env.DB_PASSWORD }}
+          db_name = ${{ env.DB_NAME }}
+          addons_path = ${{ github.workspace }}/odoo19-src/addons,${{ github.workspace }}/odoo19-src/odoo/addons,${{ github.workspace }}/modules
+          log_level = warn
+          log_handler = :WARNING
+          workers = 0
+          http_enable = False
+          limit_time_cpu = 300
+          limit_time_real = 600
+          data_dir = /tmp/odoo-ci-data
+          EOF
+
+      - name: Run tests for ${{ matrix.module }}
+        run: |
+          python3 odoo19-src/odoo-bin \
+            --config=odoo-test.conf \
+            --addons-path="${{ github.workspace }}/odoo19-src/addons,${{ github.workspace }}/odoo19-src/odoo/addons,${{ github.workspace }}/modules" \
+            -d ${{ env.DB_NAME }} \
+            -i ${{ matrix.module }} \
+            --test-enable \
+            --stop-after-init \
+            --without-demo=all \
+            2>&1 | tee /tmp/test-output.log
+          
+          # Check for test failures in output
+          if grep -qE "^(ERROR|CRITICAL)" /tmp/test-output.log; then
+            echo "::error::Test failures detected for ${{ matrix.module }}"
+            exit 1
+          fi
+
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-${{ matrix.module }}
+          path: /tmp/test-output.log
+          retention-days: 7
+
+  # ===========================================================================
+  # Summary
+  # ===========================================================================
+  ci-success:
+    name: "CI Passed"
+    runs-on: ubuntu-24.04
+    needs: [lint, test]
+    if: always()
+    steps:
+      - name: Check all jobs succeeded
+        run: |
+          if [[ "${{ needs.lint.result }}" != "success" ]] || \
+             [[ "${{ needs.test.result }}" != "success" ]]; then
+            echo "One or more CI jobs failed."
+            exit 1
+          fi
+          echo "All CI jobs passed!"

@@ -1,0 +1,89 @@
+# =============================================================================
+# Odoo 19 Multi-Module Repository — .gitignore
+# =============================================================================
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+eggs/
+parts/
+var/
+sdist/
+develop-eggs/
+.installed.cfg
+lib/
+lib64/
+wheels/
+*.whl
+*.pyd
+.Python
+pip-log.txt
+pip-delete-this-directory.txt
+
+# --- Virtual Environment ---
+venv/
+env/
+ENV/
+.venv/
+.env.local
+.env.*.local
+
+# --- Odoo Filestore & Runtime Data ---
+.odoo-data/
+.odoo-test-data/
+*.session
+filestore/
+
+# --- IDE / Editor ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+.project
+.pydevproject
+.settings/
+
+# --- OS ---
+.DS_Store
+*.pid
+*.log
+
+# --- Test Artifacts ---
+.coverage
+htmlcov/
+.pytest_cache/
+nosetests.xml
+coverage.xml
+*.cover
+.hypothesis/
+
+# --- Odoo Generated Files ---
+*.pot
+*.pyc
+
+# --- Local Config Overrides ---
+odoo.local.conf
+.env.local
+
+# --- Logs ---
+logs/
+*.log
+
+# --- Backup files ---
+*.bak
+*.orig
+*.rej
+
+# --- Temporary files ---
+tmp/
+temp/
+.tmp/
